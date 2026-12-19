@@ -135,6 +135,9 @@ tr.me td { font-weight: 700; color: var(--p2); }
 .edrow select { margin: 0; padding: 7px 30px 7px 10px; font-size: 14px; border-radius: 8px; }
 .edrow.cnle { background: var(--cnle); }
 .edrow label { margin: 0; }
+/* Tên ngày lễ tự tick, hiện dưới dòng của ngày đó */
+.edhn { font-size: 11.5px; font-weight: 600; color: var(--red); background: var(--cnle); padding: 0 8px 5px 70px; border-bottom: 1px solid #f1f5f9; }
+.edhn.off { color: var(--mut); background: #fff; font-weight: 500; }
 .loglist { max-height: 50vh; overflow-y: auto; }
 
 /* ---------- Modal & toast ---------- */

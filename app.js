@@ -3,6 +3,7 @@
 // Đổi số v khi sửa config.js / logic.js để điện thoại tải bản mới
 import { firebaseConfig, MAIL_URL, APP_TITLE } from './config.js?v=2';
 import * as L from './logic.js?v=3';
+import * as H from './holidays.js?v=1';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
 import {
   getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, signOut, onAuthStateChanged,
@@ -461,7 +462,7 @@ const ACT = {
     const lock = d.v === 'lock';
     if (!confirm(lock ? `Khóa tháng ${d.m}? Sau khi khóa không ai thay đổi được.` : `Mở khóa tháng ${d.m}?`)) return;
     const b = writeBatch(db);
-    b.update(doc(db, 'months', d.m), { status: lock ? 'locked' : 'published', lockedAt: serverTimestamp(), lockedBy: myEmail() });
+    b.update(doc(db, 'months', d.m), { status: lock ? 'locked' : 'published', lockedAt: serverTimestamp(), lockedBy: myEmail(), noAutoLock: !lock }); // mở khóa chủ động → hệ thống không tự khóa lại tháng này
     logAct(b, 'month', `${lock ? 'Khóa' : 'Mở khóa'} tháng ${d.m}`);
     await b.commit();
     toast(lock ? 'Đã khóa tháng.' : 'Đã mở khóa.');
@@ -473,7 +474,7 @@ const ACT = {
     const mon = S.months[m];
     // Tháng mới: tự chọn sẵn BS trực ngày 1 nối tiếp tua gốc tháng trước
     const auto = !mon ? nextFromPrev(m)?.id || '' : '';
-    S.ed = { month: m, rows: { ...(mon?.shifts || {}) }, holidays: [...(mon?.holidays || [])], lt: '', start: S.ed?.start || auto, source: mon?.source || 'rotation', open: true, errs: [] };
+    S.ed = { month: m, rows: { ...(mon?.shifts || {}) }, holidays: mon ? [...(mon.holidays || [])] : H.autoHolidays(m).days, lt: '', start: S.ed?.start || auto, source: mon?.source || 'rotation', open: true, errs: [] };
   },
   edCont: () => {
     const nx = nextFromPrev(S.ed.month);
@@ -493,7 +494,11 @@ const ACT = {
     const p = L.parseLT(S.ed.lt, Object.values(S.doctors));
     S.ed.errs = [...p.errors, ...p.warnings.map(w => '(lưu ý) ' + w)];
     if (p.errors.length) { toast('Mã LT có lỗi – xem danh sách bên dưới.', false); return; }
-    S.ed.month = p.month; S.ed.rows = p.rows; S.ed.holidays = p.holidays; S.ed.source = 'LT';
+    S.ed.month = p.month; S.ed.rows = p.rows; S.ed.source = 'LT';
+    // Mã LT không ghi ngày lễ (dòng LE trống) và tháng chưa có lịch → tự tick ngày lễ quốc gia (vẫn sửa tay được)
+    const autoLe = !p.holidays.length && !S.months[p.month];
+    S.ed.holidays = autoLe ? H.autoHolidays(p.month).days : p.holidays;
+    if (autoLe && S.ed.holidays.length) S.ed.errs = [...S.ed.errs, '(lưu ý) Mã LT không ghi ngày lễ → web tự tick ngày lễ quốc gia: ' + S.ed.holidays.join(' ') + '. Kiểm tra lại bên dưới.'];
     toast('Đọc mã LT thành công. Kiểm tra rồi bấm Lưu.');
   },
   edSave: async () => {
@@ -521,6 +526,8 @@ const ACT = {
     S.month = m; S.ed = null; toast(`Đã lưu lịch gốc tháng ${m}.`);
   },
   edClose: () => { S.ed = null; },
+  // Đặt lại ngày lễ theo quy định quốc gia (bỏ các chỉnh tay đang làm dở; chưa lưu cho tới khi bấm Lưu lịch gốc)
+  edHol: () => { S.ed.holidays = H.autoHolidays(S.ed.month).days; toast('Đã đặt lại ngày lễ theo quy định quốc gia.'); },
 
   // Bác sĩ
   docNew: () => {
@@ -705,7 +712,7 @@ function onField(e, doRender) {
   if (ds.f) { S.form[ds.f] = val; (DEPS[ds.f] || []).forEach(k => delete S.form[k]); }
   else if (ds.ed) {
     S.ed[ds.ed] = val;
-    if (ds.ed === 'month' && doRender) { const mon = S.months[val]; S.ed.rows = { ...(mon?.shifts || {}) }; S.ed.holidays = [...(mon?.holidays || [])]; }
+    if (ds.ed === 'month' && doRender) { const mon = S.months[val]; S.ed.rows = { ...(mon?.shifts || {}) }; S.ed.holidays = mon ? [...(mon.holidays || [])] : H.autoHolidays(val).days; }
   }
   else if (ds.edrow) S.ed.rows[ds.edrow] = val;
   else if (ds.edle) {
@@ -1055,13 +1062,15 @@ function viewAdmin() {
       <div class="sub"><b>Cách 2 – Dán mã LT</b><textarea data-ed="lt" rows="5" placeholder="#LT v1&#10;THANG 2026-12&#10;...">${esc(ed.lt)}</textarea>
         <button class="btn ghost" data-act="edLT">Đọc mã LT</button></div>
       ${ed.errs?.length ? `<div class="warn">${ed.errs.map(esc).join('<br>')}</div>` : ''}
-      <p class="muted">Kiểm tra từng ngày, tích “Lễ” cho ngày lễ trực 24h:</p><div class="edlist">`;
-    const cnt = {};
+      <p class="muted">Ngày lễ quốc gia được <b>tự tick sẵn</b> khi tạo tháng mới (tên lễ hiện dưới từng ngày). Bấm tích / bỏ tích để chỉnh – vd thêm ngày nghỉ bù, hoặc bỏ ngày nhóm không trực 24h. Kiểm tra từng ngày:</p>
+      ${H.autoHolidays(m).notes.map(t => `<p class="muted">• ${esc(t)}</p>`).join('')}
+      <button class="btn ghost" data-act="edHol">Đặt lại ngày lễ theo quy định</button><div class="edlist">`;
+    const cnt = {}, hn = H.autoHolidays(m).names;
     for (let d = 1; d <= n; d++) {
       const dd = L.pad(d), date = `${m}-${dd}`, isLe = ed.holidays.includes(dd), cn = L.dow(date) === 0;
       if (ed.rows[dd]) cnt[ed.rows[dd]] = (cnt[ed.rows[dd]] || 0) + 1;
       h += `<div class="edrow ${cn || isLe ? 'cnle' : ''}"><span>${dd} ${L.THU[L.dow(date)]}</span>${select('data-edrow', dd, docs, ed.rows[dd], '—')}
-        <label class="inline"><input type="checkbox" data-edle="${dd}" ${isLe ? 'checked' : ''}> Lễ</label></div>`;
+        <label class="inline"><input type="checkbox" data-edle="${dd}" ${isLe ? 'checked' : ''}> Lễ</label></div>${hn[dd] ? `<div class="edhn ${isLe ? '' : 'off'}">${esc(hn[dd])}${isLe ? '' : ' – đã bỏ tick'}</div>` : ''}`;
     }
     h += `</div><p class="muted">Tổng: ${Object.entries(cnt).map(([id, c]) => `${esc(dname(id))} ${c}`).join(' · ') || '—'}</p>
       <div class="row"><button class="btn" data-act="edSave" ${mon?.status === 'locked' ? 'disabled' : ''}>Lưu lịch gốc</button><button class="btn ghost" data-act="edClose">Đóng</button></div>`;
@@ -1084,7 +1093,7 @@ function viewAdmin() {
     <button class="btn" data-act="doAdjust">Điều chỉnh</button>` : ''}</section>`;
 
   // --- Khóa tháng ---
-  h += `<section class="card"><h3>Khóa tháng</h3>${Object.keys(S.months).sort().reverse().map(m => {
+  h += `<section class="card"><h3>Khóa tháng</h3><p class="muted">Hệ thống tự khóa tháng trước vào ngày 15 hằng tháng (sau khi sao lưu). Tháng bạn chủ động <b>Mở khóa</b> sẽ không bị tự khóa lại – cần thì bấm Khóa.</p>${Object.keys(S.months).sort().reverse().map(m => {
     const lk = S.months[m].status === 'locked';
     return `<div class="docrow"><div class="grow">Tháng ${m.slice(5)}/${m.slice(0, 4)} ${lk ? '🔒' : ''}</div>
       <button class="mini ${lk ? '' : 'no'}" data-act="lockMonth" data-m="${m}" data-v="${lk ? 'unlock' : 'lock'}">${lk ? 'Mở khóa' : 'Khóa'}</button></div>`;
@@ -1098,7 +1107,7 @@ function viewAdmin() {
     <p class="muted">Đổi/bán/điều chỉnh ca xem ở tab Thống kê → Giao dịch, hoặc bấm vào ô lịch.</p></section>`;
 
   // --- Sao lưu ---
-  h += `<section class="card"><h3>Sao lưu dữ liệu</h3><p class="muted">Lưu toàn bộ bác sĩ, lịch gốc, giao dịch ra 1 file JSON. Nên làm mỗi tháng sau khi khóa tháng.</p>
+  h += `<section class="card"><h3>Sao lưu dữ liệu</h3><p class="muted">Lưu toàn bộ bác sĩ, lịch gốc, giao dịch ra 1 file JSON. Hệ thống tự sao lưu lên Drive vào ngày 15 hằng tháng (khi đã cài tự động trong Apps Script); 2 nút dưới đây để sao lưu thêm khi cần.</p>
     <div class="row"><button class="btn" data-act="backupDrive">Sao lưu lên Google Drive</button><button class="btn ghost" data-act="backup">Tải về máy</button></div>
     ${S.lastBackup ? `<p class="muted">Đã lưu: <a href="${esc(S.lastBackup.url)}" target="_blank" rel="noopener">${esc(S.lastBackup.name)}</a> (thư mục ${esc(S.lastBackup.folder)})</p>` : ''}</section>
     <section class="card"><h3>Bảo trì dữ liệu</h3><p class="muted">Bổ sung trường tháng (ms) cho giao dịch cũ để web chỉ tải dữ liệu cần thiết. Chạy 1 lần sau khi cập nhật code; chạy lại không sao.</p>
