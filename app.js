@@ -847,9 +847,13 @@ function viewLich() {
   return h;
 }
 
+// Tên ngày lễ ngắn gọn để ghi chú nhỏ trong ô lịch (bỏ ngày tháng ở cuối tên)
+const shortHol = s => String(s || '').replace(/Tết Nguyên đán – mùng (\d)/, 'Tết mùng $1').replace(/Tết Nguyên đán – (\d+) Chạp.*/, 'Tết $1 Chạp')
+  .replace(/\s*\d+\/\d+( âm lịch)?$/, '').replace('Ngày Giải phóng miền Nam', 'Giải phóng MN').replace(/^Ngày /, '');
 function calendarHtml(m) {
   const sch = sched(m), pend = pendMap(), n = L.daysIn(m), off = (L.dow(`${m}-01`) + 6) % 7;
   const goc = S.view === 'goc';
+  const hn = H.autoHolidays(m).names, hol = S.months[m].holidays || [];
   let h = '<div class="cal">' + ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'].map(x => `<div class="hd">${x}</div>`).join('');
   for (let i = 0; i < off; i++) h += '<div class="cell empty"></div>';
   for (let d = 1; d <= n; d++) {
@@ -867,7 +871,7 @@ function calendarHtml(m) {
     if ((S.months[m].holidays || []).includes(dd)) tags.push('<em>Lễ</em>');
     if (!goc && !pend[date] && (sch.hist[dd] || []).at(-1)?.tx.type === 'ADMIN_ADJUST') tags.push('<em>adm</em>');
     if (id && id === myDoc()) cls.push('mine');
-    h += `<div class="cell ${cls.join(' ')}" data-act="cell" data-date="${date}" style="--dc:${esc(dcolor(id))}"><span class="dd">${d}</span>
+    h += `<div class="cell ${cls.join(' ')}" data-act="cell" data-date="${date}" style="--dc:${esc(dcolor(id))}"><span class="dd">${d}</span>${hol.includes(dd) && hn[dd] ? `<span class="hn">${esc(shortHol(hn[dd]))}</span>` : ''}
       <span class="nm">${esc(dname(id))}</span><span class="tags">${tags.join('')}</span></div>`;
   }
   return h + '</div>';
