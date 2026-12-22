@@ -351,7 +351,13 @@ const ACT = {
 
   accept: async d => {
     const t = S.txs.find(x => x.id === d.id);
-    if (!confirm(`Đồng ý?\n${legLines(t).join('\n')}`)) return;
+    // Xác nhận rõ ràng, nhấn mạnh hậu quả (tránh bấm nhầm)
+    const nhan = t.type === 'SELL' || t.type === 'SELL_OPEN';
+    const ms = (nhan ? '⚠ XÁC NHẬN NHẬN CA TRỰC?\n' : '⚠ XÁC NHẬN ĐỒNG Ý ĐỔI/BÁN TRỰC?\n')
+      + legLines(t).join('\n')
+      + (nhan ? '\n\nBạn sẽ phải TRỰC ca này, có hiệu lực ngay.' : '\n\nSau khi tất cả đồng ý, lịch được cập nhật ngay.')
+      + '\nKhông thể tự hoàn tác. Chỉ bấm OK khi chắc chắn.';
+    if (!confirm(ms)) return;
     const st = await respond(d.id, true);
     toast(st === 'confirmed' ? 'Đã xác nhận – lịch đã cập nhật.' : 'Đã đồng ý, chờ người còn lại.');
   },
