@@ -13,5 +13,9 @@ export const firebaseConfig = {
 // 2) URL Web App của Google Apps Script (file mail.gs). Để trống '' = tắt gửi email.
 export const MAIL_URL = 'https://script.google.com/macros/s/AKfycbz4tXGjz6OmrJjhQPFu5EZMpJO3WvYVkYmJBETUasWOdehRz9f5Y5sEeTYaWrgMeGww/exec';
 
-// 3) Tên hiển thị
+// 3) Khóa công khai cho thông báo đẩy: Firebase Console → Project settings → Cloud Messaging → Web configuration
+//    → Web Push certificates → Generate key pair → copy "Key pair". Để trống '' = tắt chức năng thông báo đẩy.
+export const VAPID_KEY = 'BDZyBovU153QI-32Gxryw41d4Nr6IyOsA1Q9nzrOm4U5e_onH956HO50uDGRQc38iAWMIG7CwDSNJdQ5_1q99o8';
+
+// 4) Tên hiển thị
 export const APP_TITLE = 'Lịch trực Hoàn Mỹ PXL';

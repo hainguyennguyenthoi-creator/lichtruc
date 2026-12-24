@@ -8,6 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Lịch trực">
 </head>
@@ -16,6 +17,9 @@
   <div id="modal" class="hidden"></div>
   <div id="toast"></div>
   <script>
+    // Android/Chrome báo "có thể cài" rất sớm, trước khi app.js tải xong → giữ lại cho nút Cài ứng dụng (push.js)
+    addEventListener('beforeinstallprompt', e => { e.preventDefault(); window.__bip = e; dispatchEvent(new Event('bip')); });
+    addEventListener('appinstalled', () => { window.__bip = null; dispatchEvent(new Event('bip')); });
     // Luôn tải bản mới nhất của giao diện (tránh bộ nhớ đệm 10 phút của GitHub Pages)
     const v = Date.now();
     document.head.insertAdjacentHTML('beforeend', `<link rel="stylesheet" href="style.css?v=${v}">`);

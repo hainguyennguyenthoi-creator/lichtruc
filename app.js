@@ -1,15 +1,17 @@
 // app.js – Giao diện + thao tác Firebase cho web Lịch trực.
 // Nguyên tắc: lịch gốc bất biến; mọi thay đổi là 1 giao dịch (transactions) có truy vết.
 // Đổi số v khi sửa config.js / logic.js để điện thoại tải bản mới
-import { firebaseConfig, MAIL_URL, APP_TITLE } from './config.js?v=2';
+import { firebaseConfig, MAIL_URL, APP_TITLE, VAPID_KEY } from './config.js?v=3';
 import * as L from './logic.js?v=3';
 import * as H from './holidays.js?v=1';
+import * as P from './push.js?v=1';
+import { bellEvents, BELL_DAYS } from './bell.js?v=1';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
 import {
   getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, signOut, onAuthStateChanged,
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import {
-  getFirestore, collection, doc, onSnapshot, updateDoc, deleteDoc, runTransaction,
+  getFirestore, collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, runTransaction,
   serverTimestamp, Timestamp, writeBatch, getDoc, getDocs, query, where, orderBy, limit,
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
@@ -99,7 +101,8 @@ async function mailTo(list, subject, lines) {
     const idToken = await auth.currentUser.getIdToken();
     await fetch(MAIL_URL, {
       method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ idToken, to: emails, subject, body: lines.join('\n') + `\n\nMở web: ${location.origin + location.pathname}` }),
+      body: JSON.stringify({ idToken, to: emails, subject, body: lines.join('\n') + `\n\nMở web: ${location.origin + location.pathname}`,
+        pushBody: lines.filter(x => !/^Vào web/.test(x)).join('\n') }), // nội dung ngắn cho thông báo đẩy
     });
   } catch (e) { console.warn('Gửi mail lỗi', e); }
 }
@@ -132,6 +135,7 @@ function subscribeAll() {
   on('members', s => { S.members = {}; s.forEach(d => (S.members[d.id] = d.data())); });
   on('months', s => { S.months = {}; s.forEach(d => (S.months[d.id] = { id: d.id, ...d.data() })); subscribeLive(); });
   on('locks', s => { S.locks = {}; s.forEach(d => (S.locks[d.id] = d.data())); });
+  P.syncPush(pushOpts()).catch(e => console.warn('syncPush', e)); // máy đã bật thông báo: kiểm tra lại mã máy
   // Trực thay / nợ tua: luôn tải đủ (ít), vì khoản nợ có thể kéo dài qua tháng đã khóa
   S.unsub.push(onSnapshot(query(collection(db, 'transactions'), where('type', 'in', ['COVER', 'REPAY', 'DEBT_TO_SELL'])), s => {
     S.txDebt = txMap(s); mergeTxs(); afterData();
@@ -337,7 +341,7 @@ const ACT = {
       else if (e.code !== 'auth/popup-closed-by-user') throw e;
     }
   },
-  logout: () => signOut(auth),
+  logout: async () => { await P.detachPush(pushOpts().remove); await signOut(auth); },
   tab: d => { S.tab = d.t; window.scrollTo(0, 0); },
   mprev: () => { S.month = L.addMonth(S.month, -1); },
   mnext: () => { S.month = L.addMonth(S.month, 1); },
@@ -624,6 +628,81 @@ const ACT = {
   },
 };
 
+// ----- Chuông, cài ứng dụng, thông báo đẩy -----
+// Mã máy lưu ở pushTokens/{FID}; mail.gs đọc để gửi thông báo cùng lúc với email
+function pushOpts() {
+  const email = myEmail();
+  return {
+    email, firebaseConfig, vapidKey: VAPID_KEY,
+    save: fid => setDoc(doc(db, 'pushTokens', fid), { email, device: navigator.userAgent.slice(0, 200), at: serverTimestamp() }),
+    remove: fid => deleteDoc(doc(db, 'pushTokens', fid)),
+  };
+}
+const pushSt = () => P.pushState(myEmail(), VAPID_KEY);
+// Lần cuối mở chuông (theo từng người, trên từng máy). Lần đầu dùng: chỉ tính các thay đổi từ lúc này trở đi
+const seenKey = () => 'lichtruc-bell-' + myEmail();
+function bellSeen() {
+  if (!P.store.get(seenKey())) P.store.set(seenKey(), String(Date.now()));
+  return Number(P.store.get(seenKey())) || Date.now();
+}
+const myEvents = () => bellEvents(S.txs, myDoc(), myEmail(), bellSeen());
+const bellCount = () => inboxItems().length + myEvents().filter(x => x.unread).length;
+
+const PUSH_TEXT = {
+  on: ['Thông báo đang <b>bật</b> trên máy này.', '<button class="btn ghost" data-act="pushTest">Gửi thử</button><button class="btn ghost" data-act="pushOff">Tắt</button>'],
+  off: ['Nhận thông báo khi có yêu cầu đổi/bán trực, kể cả khi không mở web.', '<button class="btn" data-act="pushOn">Bật thông báo</button>'],
+  needinstall: ['iPhone chỉ nhận thông báo khi web đã được cài ra màn hình chính.', ''],
+  denied: ['Thông báo đang bị <b>chặn</b> trên máy này. Vào cài đặt thông báo của trình duyệt / ứng dụng Lịch trực → cho phép, rồi mở lại web.', ''],
+  unsupported: ['Trình duyệt này không hỗ trợ thông báo. Mở bằng Chrome (Android) hoặc Safari (iPhone, iOS 16.4 trở lên).', ''],
+  noconfig: ['Chức năng thông báo chưa được cấu hình.', ''],
+};
+const installBtn = () => (P.canInstall() ? '<button class="btn" data-act="install">Cài ra màn hình chính</button>' : '');
+
+function openBell(seen = bellSeen()) {
+  const inbox = inboxItems(), ev = bellEvents(S.txs, myDoc(), myEmail(), seen), [txt, btn] = PUSH_TEXT[pushSt()];
+  modal(`<h3>Thông báo</h3>
+    <div class="sub"><p class="muted">${txt}</p><div class="row">${btn}${installBtn()}</div></div>
+    ${inbox.length ? `<h4>Chờ bạn trả lời (${inbox.length})</h4>${inbox.map(t => `<div class="req unread">${describe(t)}<small>Hết hạn: ${fmtTime(t.expiresAt)}</small></div>`).join('')}
+      <button class="btn" data-act="goInbox">Xem và trả lời</button>` : ''}
+    <h4>Thay đổi ${BELL_DAYS} ngày gần đây</h4>
+    ${ev.map(x => `<div class="req ${x.unread ? 'unread' : ''}"><b>${esc(x.title)}</b><br>${legLines(x.t).map(esc).join('<br>')}
+      <small>${fmtTime(x.at)}${x.t.reason ? ' · ' + esc(x.t.reason) : ''}</small></div>`).join('')
+      || `<p class="muted">${myDoc() ? 'Chưa có thay đổi nào liên quan đến bạn.' : 'Tài khoản này không gắn với bác sĩ trực.'}</p>`}`);
+}
+ACT.bell = () => {
+  const seen = bellSeen();
+  openBell(seen); // vẽ trước để còn đánh dấu mục mới, sau đó mới ghi "đã đọc"
+  P.store.set(seenKey(), String(Math.max(Date.now(), ...myEvents().map(x => x.at))));
+};
+ACT.goInbox = () => { closeModal(); S.tab = 'lich'; window.scrollTo(0, 0); };
+ACT.install = async () => { if (!await P.promptInstall()) modal(P.installHelp()); };
+ACT.pushOn = async () => { await P.enablePush(pushOpts()); toast('Đã bật thông báo trên máy này.'); if (!$('#modal').classList.contains('hidden')) openBell(); };
+ACT.pushOff = async () => { await P.disablePush(pushOpts()); toast('Đã tắt thông báo trên máy này.'); openBell(); };
+ACT.pushTest = async () => {
+  if (!MAIL_URL) throw new Error('Chưa cấu hình MAIL_URL (Apps Script).');
+  let j;
+  try {
+    const idToken = await auth.currentUser.getIdToken();
+    const r = await fetch(MAIL_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'pushTest', idToken }) });
+    j = await r.json();
+  } catch (e) { console.error(e); throw new Error('Không gọi được máy chủ gửi thông báo.'); }
+  if (!j.ok) throw new Error('Gửi thử lỗi: ' + j.err);
+  if (!j.pushed) throw new Error('Chưa gửi được tới máy nào. Thử Tắt rồi Bật lại thông báo.');
+  toast(`Đã gửi thử tới ${j.pushed} máy của bạn.`);
+};
+ACT.tipHide = () => { P.store.set('lichtruc-tip', '1'); };
+// Gợi ý 1 lần ở đầu tab Lịch: cài ứng dụng / bật thông báo (bấm "Để sau" là ẩn hẳn, vẫn còn trong chuông)
+function tipCard() {
+  if (P.store.get('lichtruc-tip') === '1') return '';
+  const inst = installBtn(), off = pushSt() === 'off';
+  if (!inst && !off) return '';
+  return `<section class="card"><p class="muted">Cài web như ứng dụng và bật thông báo để không bỏ lỡ yêu cầu đổi/bán trực.</p>
+    <div class="row">${inst}${off ? '<button class="btn" data-act="pushOn">Bật thông báo</button>' : ''}<button class="btn ghost" data-act="tipHide">Để sau</button></div></section>`;
+}
+P.registerSW().catch(e => console.warn('sw', e));
+window.addEventListener('bip', () => render()); // trình duyệt vừa cho phép cài → hiện nút
+navigator.serviceWorker?.addEventListener('message', e => { if (e.data?.type === 'open-inbox') { ACT.goInbox(); render(); } });
+
 // ----- Khởi tạo lần đầu & tài khoản không phải BS -----
 ACT.setup = async () => {
   if (!confirm(`Khởi tạo hệ thống với ${myEmail()} là admin đầu tiên?`)) return;
@@ -751,7 +830,8 @@ function render() {
     root.innerHTML = `<div class="center login"><div class="logo">${ICON.lich}</div><h1>${esc(APP_TITLE)}</h1>
       <p>Lịch luôn cập nhật · Đổi &amp; bán trực · Thống kê</p>
       <button class="btn big" data-act="login"><svg viewBox="0 0 24 24" class="g"><path d="M21.6 12.2c0-.7-.1-1.4-.2-2H12v3.9h5.4a4.6 4.6 0 0 1-2 3v2.5h3.2c1.9-1.7 3-4.3 3-7.4z"/><path d="M12 22c2.7 0 5-.9 6.6-2.4l-3.2-2.5c-.9.6-2 1-3.4 1-2.6 0-4.8-1.8-5.6-4.1H3.1v2.6A10 10 0 0 0 12 22z"/><path d="M6.4 13.9a6 6 0 0 1 0-3.8V7.5H3.1a10 10 0 0 0 0 9z"/><path d="M12 6c1.5 0 2.8.5 3.8 1.5l2.9-2.9A10 10 0 0 0 3.1 7.5l3.3 2.6C7.2 7.8 9.4 6 12 6z"/></svg>Đăng nhập bằng Google</button>
-      <small>Chỉ Gmail đã được admin thêm mới vào được.</small></div>`;
+      <small>Chỉ Gmail đã được admin thêm mới vào được.</small>
+      ${P.canInstall() ? '<button class="link" data-act="install">Cài ra màn hình chính</button>' : ''}</div>`;
     return;
   }
   if (!S.member && S.setupDone === undefined) { root.innerHTML = '<div class="center">Đang kiểm tra…</div>'; return; }
@@ -770,14 +850,17 @@ function render() {
   if (isAdmin()) tabs.push(['admin', 'Admin', 0]);
   if (S.tab === 'admin') subscribeLogs();
   const body = { lich: viewLich, doi: viewDoi, tk: viewTk, admin: viewAdmin }[S.tab] || viewLich;
+  const nb = bellCount();
   root.innerHTML = `
     <header><div><b>${esc(APP_TITLE)}</b><small>${esc(myDoc() ? 'BS ' + dname(myDoc()) : S.user.email)}${isAdmin() ? ' · admin' : S.member.role === 'viewer' ? ' · chỉ xem' : ''}</small></div>
-      <button class="link" data-act="logout">Thoát</button></header>
+      <div class="hbtns"><button class="bell" data-act="bell" aria-label="Thông báo${nb ? `, ${nb} mục mới` : ''}">${ICON.bell}${nb ? `<i>${nb > 99 ? '99+' : nb}</i>` : ''}</button>
+      <button class="link" data-act="logout">Thoát</button></div></header>
     <main>${body()}</main>
     <nav>${tabs.map(([k, t, n]) => `<button class="${S.tab === k ? 'on' : ''}" data-act="tab" data-t="${k}">${ICON[k]}<span>${t}</span>${n ? `<i>${n}</i>` : ''}</button>`).join('')}</nav>`;
 }
 
 const ICON = {
+  bell: '<svg viewBox="0 0 24 24"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9zM10 20a2.2 2.2 0 0 0 4 0"/></svg>',
   lich: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
   doi: '<svg viewBox="0 0 24 24"><path d="M4 7h13l-3-3M20 17H7l3 3"/></svg>',
   tk: '<svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
@@ -828,7 +911,7 @@ ACT.ctrSend = async d => {
 };
 
 function viewLich() {
-  let h = '';
+  let h = tipCard();
   const inbox = inboxItems();
   if (inbox.length) {
     h += `<section class="card inbox"><h3>Yêu cầu chờ bạn trả lời (${inbox.length})</h3>${inbox.map(t => `
